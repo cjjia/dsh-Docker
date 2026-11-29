@@ -54,9 +54,14 @@ git clone https://github.com/cjjia/dsh-Docker.git
 cd dsh-Docker
 docker build -t dsh-docker .
 docker run -d --name dsh -p 3080:3080 \
-  -v "$PWD/data:/root/.dsh" -v "$PWD/workspace:/workspace" \
+  -v "$PWD/home:/root" \
+  -v "$PWD/data:/root/.dsh" \
+  -v "$PWD/workspace:/workspace" \
   dsh-docker
 ```
+
+> 三条 `-v` 都要带上，而且 `home` 必须排在 `data` 前面 —— 原因见
+> [为什么整体挂载 /root](#为什么整体挂载-root)。少挂一条，重建容器就会丢东西。
 
 ## 在宿主机上绑定域名
 
@@ -130,6 +135,7 @@ docker compose up -d
 | `DSH_PORT` | `3081` | dsh 自身端口，只在容器内 loopback 监听 |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `DSH_HOME` | `/root/.dsh` | dsh 的配置与会话目录 |
+| `DSH_ALLOW_UNPERSISTED` | `0` | 持久化自检不通过时是否仍然启动（仅临时试跑用） |
 
 数据持久化在以下目录：
 
@@ -172,6 +178,48 @@ rm -rf home/.dsh   # 真实 dsh home 由 ./data 单独挂载
 不初始化也能正常跑——`./home` 为空时，容器照样启动，
 只是没有那两三个 shell 配置文件。
 
+## 升级与数据安全
+
+升级镜像本身只需要两步，但**先备份**是个好习惯：
+
+```bash
+./backup.sh                 # 打包 data / home / workspace 到 ./backups/
+docker compose pull
+docker compose up -d
+```
+
+`backup.sh` 会校验归档、只保留最近 5 份（`DSH_BACKUP_KEEP` 可调），并在结束时
+打印回滚命令。想定时备份就挂个 cron：
+
+```cron
+0 4 * * * cd /path/to/dsh && ./backup.sh >/dev/null 2>&1
+```
+
+### 启动时的自检
+
+容器每次启动都会先检查挂载状态，再启动 dsh，日志大概长这样：
+
+```
+dsh: 持久化自检：/root 与 /root/.dsh 都是挂载点，数据可持久化
+dsh: 数据概览：会话文件 42 个，附件 7 个，凭证 有
+```
+
+正常情况就这两行。出问题时它会明确告诉你属于哪一种：
+
+| 情形 | 日志特征 | 后果 |
+|---|---|---|
+| 只挂了 `.dsh`，没挂 `/root` | `/root 不是挂载点` | 工作目录、SSH 密钥重建即丢 |
+| 挂载顺序写反 | `已被 /root 的整体挂载遮蔽` | 界面空白，**旧数据还在磁盘上** |
+| 完全没挂卷 | `都不是挂载点` | 重建容器全部消失 |
+
+后两种默认会 **中止启动**（退出码 78），避免 dsh 在空 home 里初始化新会话、
+写新凭证把问题搅得更乱。真要跑一次性实例，设 `DSH_ALLOW_UNPERSISTED=1` 放行。
+
+> 挂载顺序写反是最坑的一种：容器不报错、dsh 正常起、页面能打开，只是"数据没了"。
+> 这时**不要**急着重建或删目录 —— 先 `docker compose down`，把 `volumes` 里
+> `./home:/root` 调回 `./data:/root/.dsh` 前面，再 `up -d`，数据原样回来。
+> 宿主 `./data` 目录里的东西从头到尾没被动过。
+
 ## 镜像
 
 预构建镜像发布在 GitHub Container Registry：
@@ -180,11 +228,27 @@ rm -rf home/.dsh   # 真实 dsh home 由 ./data 单独挂载
 ghcr.io/cjjia/dsh-docker:latest
 ```
 
+除了 `latest`，每次发布还有 `vX.Y.Z` 版本标签、`sha-<commit>` 和日期标签。
+生产环境建议钉版本、不用 `latest`，这样升级是有意识的操作，而且随时能退回上一版：
+
+```yaml
+    image: ghcr.io/cjjia/dsh-docker:v1.1.0
+```
+
+镜像里带了构建信息，升级出问题时先对一下号：
+
+```bash
+docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' \
+  ghcr.io/cjjia/dsh-docker:v1.1.0
+docker exec dsh cat /etc/dsh-build-info
+```
+
 每周一 02:00 UTC 会自动从零重建一次（不带缓存），这样 `dsh`、Caddy 和基础镜像
 都能跟上最新版本。每次构建也会打上 `sha-` 前缀的标签和日期标签。
 
 CI 里包含端到端冒烟测试：拉取镜像、启动容器、验证 `302 → 303 + cookie → 200`
-整条链路，任何一环不对构建就会失败。
+整条链路；另有一个持久化回归测试，写入数据后重建容器，确认 `data` / `home` /
+`workspace` 三处内容都还在。任何一环不对构建就会失败。
 
 ## 安全说明
 

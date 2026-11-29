@@ -39,6 +39,8 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=schedule,pattern={{date 'YYYYMMDD'}}
 
       - uses: docker/build-push-action@v6
@@ -53,6 +55,10 @@ jobs:
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_VERSION=${{ steps.meta.outputs.version }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+            VCS_REF=${{ github.sha }}
 
   smoke-test:
     needs: build
@@ -108,3 +114,81 @@ jobs:
             || { echo "expected HTML page with title, got:"; head -c 300 /tmp/page.html; exit 1; }
 
           echo "smoke test passed"
+
+  persistence-test:
+    # 数据持久化回归测试。这套挂载方案出过两次真实事故（只挂 .dsh 导致
+    # 工作目录丢失；挂载顺序写反导致 home 被遮蔽、界面空白），光靠人工验证
+    # 不可靠，所以放进 CI：写数据 -> 删容器 -> 重建 -> 断言一个都不能少。
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 写入数据后重建容器，确认三处挂载都还在
+        run: |
+          set -euo pipefail
+          IMG=ghcr.io/cjjia/dsh-docker:latest
+          docker pull "$IMG"
+          mkdir -p t/data t/home t/workspace
+
+          # 不映射端口：这里只验持久化，不验 HTTP，避免和 smoke-test 抢端口。
+          start() {  # $1=容器名 $2=normal|reversed
+            if [ "$2" = normal ]; then
+              docker run -d --name "$1" \
+                -v "$PWD/t/home:/root" \
+                -v "$PWD/t/data:/root/.dsh" \
+                -v "$PWD/t/workspace:/workspace" \
+                "$IMG"
+            else
+              # 故意写反：/root 在后，会把 .dsh 覆盖掉
+              docker run -d --name "$1" \
+                -v "$PWD/t/data:/root/.dsh" \
+                -v "$PWD/t/home:/root" \
+                -v "$PWD/t/workspace:/workspace" \
+                "$IMG"
+            fi
+          }
+
+          echo "== 1. 正常挂载启动，写入各类数据 =="
+          start p1 normal
+          sleep 3
+          docker exec p1 sh -c '
+            mkdir -p /root/.dsh/sessions /root/ydydn /root/.ssh
+            echo home-marker > /root/.dsh/.marker
+            echo session-marker > /root/.dsh/sessions/.marker
+            echo workdir-marker > /root/ydydn/.marker
+            echo ws-marker > /workspace/.marker
+            echo key-marker > /root/.ssh/id_ed25519
+          '
+          docker rm -f p1 >/dev/null
+
+          echo "== 2. 用同一个卷重建容器（模拟升级镜像）=="
+          start p2 normal
+          sleep 3
+          for f in /root/.dsh/.marker \
+                   /root/.dsh/sessions/.marker \
+                   /root/ydydn/.marker \
+                   /workspace/.marker \
+                   /root/.ssh/id_ed25519; do
+            docker exec p2 test -f "$f" \
+              || { echo "数据丢失：$f 不见了"; docker logs p2; exit 1; }
+            echo "  ok  $f"
+          done
+          docker logs p2 2>&1 | grep -q '持久化自检' \
+            || { echo "expected persistence self-check in logs"; docker logs p2; exit 1; }
+          docker rm -f p2 >/dev/null
+
+          echo "== 3. 挂载顺序写反时，应该拒绝启动（退出码 78）=="
+          start p3 reversed
+          code=$(docker wait p3)
+          echo "  退出码：$code"
+          [ "$code" = "78" ] || { echo "expected exit 78 on masked home, got $code"; docker logs p3; exit 1; }
+          docker logs p3 2>&1 | grep -q '遮蔽' \
+            || { echo "expected masking warning in logs"; docker logs p3; exit 1; }
+          docker rm -f p3 >/dev/null
+
+          echo "persistence test passed"

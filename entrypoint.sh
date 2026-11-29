@@ -16,12 +16,98 @@ set -u
 DSH_PORT="${DSH_PORT:-3081}"
 BRIDGE_PORT="${BRIDGE_PORT:-3080}"
 BRIDGE_BIND="${BRIDGE_BIND:-0.0.0.0}"
+DSH_HOME="${DSH_HOME:-/root/.dsh}"
+# 检测到 home 未持久化时默认拒绝启动（见下文"持久化自检"）。
+# 确实需要用一次性 home 跑临时实例时，设成 1 放行。
+DSH_ALLOW_UNPERSISTED="${DSH_ALLOW_UNPERSISTED:-0}"
 
-log() { echo "dsh: $*"; }
+log()  { echo "dsh: $*"; }
+warn() { echo "dsh: [警告] $*"; }
+
+# 判断路径是否为挂载点。直接读 /proc/self/mountinfo，不依赖 util-linux，
+# 因为在精简镜像里 mountpoint 命令不保证存在。挂载点是第 5 字段。
+is_mountpoint() {
+  awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo 2>/dev/null
+}
+
+# 统计 home 里的数据量，让"数据在不在"一眼可见。
+describe_home() {
+  local sessions credentials attachments
+  sessions=$(find "$DSH_HOME/sessions" -type f 2>/dev/null | wc -l | tr -d ' ')
+  attachments=$(find "$DSH_HOME/attachments" -type f 2>/dev/null | wc -l | tr -d ' ')
+  if [ -f "$DSH_HOME/.credentials.yaml" ]; then credentials="有"; else credentials="无"; fi
+  log "数据概览：会话文件 ${sessions} 个，附件 ${attachments} 个，凭证 ${credentials}"
+}
+
+# ---- 持久化自检 ------------------------------------------------------------
+# 这是本镜像最容易出事故的地方，原因有两次真实案例：
+#
+#   1) 只挂了 /root/.dsh，/root 下别的东西（工作目录、SSH 密钥）留在可写层，
+#      升级重建容器后全部消失；
+#   2) compose 里把 ./home:/root 排到了 ./data:/root/.dsh 后面 ——
+#      Docker 按声明顺序挂载、后挂覆盖先挂，结果是 /root 的整体挂载把
+#      .dsh 又盖了回去，dsh 读到一个空 home，看起来"数据全丢"。
+#
+# 第 2 种最吓人：进程正常启动、不报任何错，只是首页空空如也。所以这里在
+# 启动 dsh **之前** 检查挂载状态，有问题就大声说出来，绝不静默。
+HOME_MOUNTED=0
+DSH_HOME_MOUNTED=0
+is_mountpoint /root && HOME_MOUNTED=1
+is_mountpoint "$DSH_HOME" && DSH_HOME_MOUNTED=1
+
+if [ "$HOME_MOUNTED" = "1" ] && [ "$DSH_HOME_MOUNTED" = "1" ]; then
+  log "持久化自检：/root 与 $DSH_HOME 都是挂载点，数据可持久化"
+elif [ "$DSH_HOME_MOUNTED" = "1" ]; then
+  # 兼容老 compose：只挂了 .dsh，没整体挂 /root。
+  warn "/root 不是挂载点，只有 $DSH_HOME 会持久化。"
+  warn "容器内 /root 下的其它目录（工作目录、SSH 密钥）留在可写层，重建容器即丢失。"
+  warn "建议按 README 改用 ./home:/root + ./data:/root/.dsh 的写法。"
+elif [ "$HOME_MOUNTED" = "1" ]; then
+  # 最危险的情形：/root 被整体挂载，但 .dsh 的挂载被它遮住了。
+  warn "=============================================================="
+  warn " $DSH_HOME 不是挂载点，已被 /root 的整体挂载遮蔽！"
+  warn ""
+  warn " 现在读到的 home 是 /root 挂载点下的普通目录，不是你挂载的"
+  warn " dsh home —— 所以界面看起来是空的，但磁盘上的旧数据通常还在。"
+  warn ""
+  warn " 通常是 docker-compose.yml 里挂载顺序写反了。正确顺序："
+  warn "     volumes:"
+  warn "       - ./home:/root        # 必须在前"
+  warn "       - ./data:/root/.dsh   # 必须在后（后挂的覆盖先挂的）"
+  warn ""
+  warn " 改完执行 docker compose up -d 重建容器即可，旧数据不会动。"
+  warn "=============================================================="
+  describe_home
+  if [ "$DSH_ALLOW_UNPERSISTED" = "1" ]; then
+    warn "DSH_ALLOW_UNPERSISTED=1，仍继续启动（本次写入很可能是临时的）。"
+  else
+    warn "已中止启动，避免 dsh 在空 home 里初始化新会话、覆盖凭证。"
+    warn "确实要用一次性 home：设置 DSH_ALLOW_UNPERSISTED=1。"
+    exit 78
+  fi
+else
+  warn "/root 和 $DSH_HOME 都不是挂载点，容器内数据全部不会持久化。"
+  warn "重建容器后会话、凭证、工作目录都会消失。生产环境请务必挂载卷。"
+  if [ "$DSH_ALLOW_UNPERSISTED" = "1" ]; then
+    warn "DSH_ALLOW_UNPERSISTED=1，继续启动。"
+  else
+    warn "已中止启动。仅用于临时试跑时设置 DSH_ALLOW_UNPERSISTED=1 放行。"
+    exit 78
+  fi
+fi
+
+if [ "$HOME_MOUNTED" = "1" ]; then
+  describe_home
+fi
+
+if ! is_mountpoint /workspace; then
+  warn "/workspace 不是挂载点，dsh 的工作目录不会持久化，重建容器后文件会丢。"
+fi
 
 # ---- 启动 dsh --------------------------------------------------------------
 # dsh 的 --host 只接受具体 IP（拒绝通配地址），所以绑 127.0.0.1；
 # 对外由 Caddy 桥接。
+mkdir -p /workspace
 cd /workspace || { log "错误：/workspace 不存在"; exit 1; }
 dsh web --no-open --port "$DSH_PORT" --host 127.0.0.1 > /tmp/dsh.log 2>&1 &
 DSH_PID=$!
