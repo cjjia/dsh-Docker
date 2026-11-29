@@ -30,8 +30,8 @@ services:
       # 等等）都会持久化到宿主 ./home，重建容器不丢。
       # 这样不必为每个工作目录单独加一行挂载。
       #
-      # 顺序很重要：Docker 按声明顺序挂载，后挂的覆盖先挂的。
-      # /root 必须排在 /root/.dsh 之前，否则 dsh home 会被 /root 遮住。
+      # 顺序按"父 -> 子"写只是为了好读：Docker 会先挂父目录再挂子目录，
+      # 写反了也不会让 .dsh 被遮住（可进容器 grep /proc/self/mountinfo 验证）。
       - ./home:/root
       # 嵌套挂载 dsh home：会话、凭证、profile、插件。
       - ./data:/root/.dsh

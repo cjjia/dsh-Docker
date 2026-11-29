@@ -182,13 +182,23 @@ jobs:
             || { echo "expected persistence self-check in logs"; docker logs p2; exit 1; }
           docker rm -f p2 >/dev/null
 
-          echo "== 3. 挂载顺序写反时，应该拒绝启动（退出码 78）=="
+          echo "== 3a. volumes 顺序写反，结果应该完全一样（顺序无关）=="
           start p3 reversed
-          code=$(docker wait p3)
-          echo "  退出码：$code"
-          [ "$code" = "78" ] || { echo "expected exit 78 on masked home, got $code"; docker logs p3; exit 1; }
-          docker logs p3 2>&1 | grep -q '遮蔽' \
-            || { echo "expected masking warning in logs"; docker logs p3; exit 1; }
+          sleep 3
+          for f in /root/.dsh/.marker /root/ydydn/.marker; do
+            docker exec p3 test -f "$f" \
+              || { echo "顺序写反后丢了数据：$f"; docker logs p3; exit 1; }
+          done
+          echo "  顺序颠倒也能读到同一批数据 —— 印证 README 里「顺序无关」的结论"
           docker rm -f p3 >/dev/null
+
+          echo "== 3b. 一个卷都不挂时，应该拒绝启动（退出码 78）=="
+          docker run -d --name p4 "$IMG" >/dev/null
+          code=$(docker wait p4)
+          echo "  退出码：$code"
+          [ "$code" = "78" ] || { echo "expected exit 78 without volumes, got $code"; docker logs p4; exit 1; }
+          docker logs p4 2>&1 | grep -q '都不是挂载点' \
+            || { echo "expected unpersisted warning in logs"; docker logs p4; exit 1; }
+          docker rm -f p4 >/dev/null
 
           echo "persistence test passed"

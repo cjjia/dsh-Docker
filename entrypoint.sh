@@ -40,67 +40,68 @@ describe_home() {
 }
 
 # ---- 持久化自检 ------------------------------------------------------------
-# 这是本镜像最容易出事故的地方，原因有两次真实案例：
+# 这套挂载方案出过事故，但根因不是"挂载顺序"—— Docker 会先挂父目录
+# （/root）再挂子目录（/root/.dsh），volumes 里的书写顺序不影响结果，
+# 实测 mountinfo 里 /root/.dsh 的父挂载就是 /root。真正会丢数据的是：
 #
-#   1) 只挂了 /root/.dsh，/root 下别的东西（工作目录、SSH 密钥）留在可写层，
-#      升级重建容器后全部消失；
-#   2) compose 里把 ./home:/root 排到了 ./data:/root/.dsh 后面 ——
-#      Docker 按声明顺序挂载、后挂覆盖先挂，结果是 /root 的整体挂载把
-#      .dsh 又盖了回去，dsh 读到一个空 home，看起来"数据全丢"。
+#   1) 一个卷都没挂：数据全在容器可写层，重建即丢；
+#   2) 只挂了 /root/.dsh：dsh 的会话保住了，但工作目录、SSH 密钥在可写层；
+#   3) 挂载路径和上次不一样（比如换了目录名）：容器看到的是一个空 home，
+#      旧数据还躺在宿主另一个目录里 —— 这种容器内无法自动识别，只能提示。
 #
-# 第 2 种最吓人：进程正常启动、不报任何错，只是首页空空如也。所以这里在
-# 启动 dsh **之前** 检查挂载状态，有问题就大声说出来，绝不静默。
+# 所以这里做的是"如实报告 + 拦下必丢的情况"，不猜、不假装能检测一切。
 HOME_MOUNTED=0
 DSH_HOME_MOUNTED=0
+WS_MOUNTED=0
 is_mountpoint /root && HOME_MOUNTED=1
 is_mountpoint "$DSH_HOME" && DSH_HOME_MOUNTED=1
+is_mountpoint /workspace && WS_MOUNTED=1
 
-if [ "$HOME_MOUNTED" = "1" ] && [ "$DSH_HOME_MOUNTED" = "1" ]; then
-  log "持久化自检：/root 与 $DSH_HOME 都是挂载点，数据可持久化"
-elif [ "$DSH_HOME_MOUNTED" = "1" ]; then
-  # 兼容老 compose：只挂了 .dsh，没整体挂 /root。
+if [ "$HOME_MOUNTED" = "0" ] && [ "$DSH_HOME_MOUNTED" = "0" ]; then
+  warn "=============================================================="
+  warn " /root 和 $DSH_HOME 都不是挂载点。"
+  warn " 容器内所有数据都在可写层，重建容器后会全部消失。"
+  warn ""
+  warn " docker-compose.yml 的 volumes 至少要有："
+  warn "     - ./home:/root"
+  warn "     - ./data:/root/.dsh"
+  warn "     - ./workspace:/workspace"
+  warn "=============================================================="
+  if [ "$DSH_ALLOW_UNPERSISTED" = "1" ]; then
+    warn "DSH_ALLOW_UNPERSISTED=1，仍继续启动（本次写入都是临时的）。"
+  else
+    warn "已中止启动，避免在一堆临时数据上继续干活。"
+    warn "确实只用一次：设置 DSH_ALLOW_UNPERSISTED=1。"
+    exit 78
+  fi
+elif [ "$DSH_HOME_MOUNTED" = "0" ]; then
+  # 只挂了 /root。数据仍然持久化，只是 dsh home 落在 ./home/.dsh 里。
+  log "持久化自检：/root 是挂载点，$DSH_HOME 未单独挂载，会话会存到 /root 之内。"
+  if [ -d "$DSH_HOME" ] && [ -n "$(ls -A "$DSH_HOME" 2>/dev/null)" ]; then
+    log "$DSH_HOME 里已有内容，沿用即可。"
+  else
+    warn "$DSH_HOME 目前是空的。如果之前用的是单独的 ./data 卷，"
+    warn "检查 compose 里是不是漏了 ./data:/root/.dsh 这一行 —— 挂错路径时"
+    warn "旧数据还在宿主原来的目录里，容器这边只会看到空 home。"
+  fi
+elif [ "$HOME_MOUNTED" = "0" ]; then
   warn "/root 不是挂载点，只有 $DSH_HOME 会持久化。"
-  warn "容器内 /root 下的其它目录（工作目录、SSH 密钥）留在可写层，重建容器即丢失。"
-  warn "建议按 README 改用 ./home:/root + ./data:/root/.dsh 的写法。"
-elif [ "$HOME_MOUNTED" = "1" ]; then
-  # 最危险的情形：/root 被整体挂载，但 .dsh 的挂载被它遮住了。
-  warn "=============================================================="
-  warn " $DSH_HOME 不是挂载点，已被 /root 的整体挂载遮蔽！"
-  warn ""
-  warn " 现在读到的 home 是 /root 挂载点下的普通目录，不是你挂载的"
-  warn " dsh home —— 所以界面看起来是空的，但磁盘上的旧数据通常还在。"
-  warn ""
-  warn " 通常是 docker-compose.yml 里挂载顺序写反了。正确顺序："
-  warn "     volumes:"
-  warn "       - ./home:/root        # 必须在前"
-  warn "       - ./data:/root/.dsh   # 必须在后（后挂的覆盖先挂的）"
-  warn ""
-  warn " 改完执行 docker compose up -d 重建容器即可，旧数据不会动。"
-  warn "=============================================================="
-  describe_home
-  if [ "$DSH_ALLOW_UNPERSISTED" = "1" ]; then
-    warn "DSH_ALLOW_UNPERSISTED=1，仍继续启动（本次写入很可能是临时的）。"
-  else
-    warn "已中止启动，避免 dsh 在空 home 里初始化新会话、覆盖凭证。"
-    warn "确实要用一次性 home：设置 DSH_ALLOW_UNPERSISTED=1。"
-    exit 78
-  fi
+  warn "容器内 /root 下的其它目录（工作目录、SSH 密钥）重建容器即丢失。"
+  warn "建议改用 ./home:/root + ./data:/root/.dsh 的写法。"
 else
-  warn "/root 和 $DSH_HOME 都不是挂载点，容器内数据全部不会持久化。"
-  warn "重建容器后会话、凭证、工作目录都会消失。生产环境请务必挂载卷。"
-  if [ "$DSH_ALLOW_UNPERSISTED" = "1" ]; then
-    warn "DSH_ALLOW_UNPERSISTED=1，继续启动。"
-  else
-    warn "已中止启动。仅用于临时试跑时设置 DSH_ALLOW_UNPERSISTED=1 放行。"
-    exit 78
+  log "持久化自检：/root 与 $DSH_HOME 都是挂载点，数据可持久化"
+fi
+
+if [ "$HOME_MOUNTED" = "1" ] || [ "$DSH_HOME_MOUNTED" = "1" ]; then
+  describe_home
+  # 有挂载但 home 是空的：可能是首次部署，也可能是卷指错了地方。
+  if [ ! -d "$DSH_HOME/sessions" ] && [ ! -f "$DSH_HOME/.credentials.yaml" ]; then
+    log "注意：这是一个全新的 home（没有会话、没有凭证）。"
+    log "如果这里本应有历史会话，先停容器，去宿主确认卷指向的目录对不对。"
   fi
 fi
 
-if [ "$HOME_MOUNTED" = "1" ]; then
-  describe_home
-fi
-
-if ! is_mountpoint /workspace; then
+if [ "$WS_MOUNTED" = "0" ]; then
   warn "/workspace 不是挂载点，dsh 的工作目录不会持久化，重建容器后文件会丢。"
 fi
 
