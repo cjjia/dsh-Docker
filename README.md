@@ -246,8 +246,9 @@ ghcr.io/cjjia/dsh-docker:latest
 **镜像版本与 dsh 版本同步**：镜像里装的是哪个版本的 dsh，镜像标签就是
 哪个版本（例如 dsh 0.3.0-rc.1 对应 `ghcr.io/cjjia/dsh-docker:0.3.0-rc.1`，
 不带 `v` 前缀）。构建时先从 npm 解析 `next` 通道的当前版本，再按这个
-确切版本安装和打标签，所以标签和镜像内容不会对不上。每周自动重建时
-如果 dsh 发了新版，`latest` 和新的版本标签会一起更新。
+确切版本安装和打标签，所以标签和镜像内容不会对不上。每天自动检查
+上游版本，dsh 发了新版才构建发布，`latest` 和新的版本标签一起更新；
+没有新版就跳过，不会重复构建同一个版本。
 
 除了 `latest` 和 dsh 版本标签，每次发布还有 `sha-<commit>` 和日期标签。
 生产环境建议钉 dsh 版本、不用 `latest`，这样升级是有意识的操作，
@@ -265,8 +266,9 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.versio
 docker exec dsh cat /etc/dsh-build-info
 ```
 
-每周一 02:00 UTC 会自动从零重建一次（不带缓存），这样 `dsh`、Caddy 和基础镜像
-都能跟上最新版本。每次构建也会打上 `sha-` 前缀的标签和日期标签。
+每天 02:00 UTC（北京时间 10:00）会自动检查一次上游 dsh 版本：有新版
+就从零重建（不带缓存）并发布，没有新版就跳过。每次构建也会打上
+`sha-` 前缀的标签和日期标签。
 
 CI 里包含端到端冒烟测试：拉取镜像、启动容器、验证 `302 → 303 + cookie → 200`
 整条链路；另有一个持久化回归测试，写入数据后重建容器，确认 `data` / `home` /
