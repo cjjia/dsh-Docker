@@ -73,13 +73,23 @@ jobs:
       - name: Pull and run the published image
         run: |
           docker pull ghcr.io/cjjia/dsh-docker:latest
-          docker run -d --name dsh-test -p 13080:3080 ghcr.io/cjjia/dsh-docker:latest
+          # 冒烟测试是一次性容器、不挂卷；entrypoint 的持久化自检默认会
+          # 以 78 拒绝启动无卷容器，这里用它预留的临时放行开关。
+          # （持久化行为本身由 persistence-test 单独验证。）
+          docker run -d --name dsh-test -p 13080:3080 \
+            -e DSH_ALLOW_UNPERSISTED=1 \
+            ghcr.io/cjjia/dsh-docker:latest
           # 等容器就绪（最多 90 秒）
           for i in $(seq 1 45); do
             code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 http://127.0.0.1:13080/ || true)
             [ "$code" = "302" ] && break
             sleep 2
           done
+          if [ "$code" != "302" ]; then
+            echo "expected 302 from bridge, got ${code:-000}; container logs:"
+            docker logs dsh-test || true
+            exit 1
+          fi
           docker exec dsh-test dsh --version
           docker exec dsh-test caddy version
           docker exec dsh-test curl --version | head -1
