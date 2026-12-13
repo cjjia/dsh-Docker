@@ -188,8 +188,12 @@ jobs:
               || { echo "数据丢失：$f 不见了"; docker logs p2; exit 1; }
             echo "  ok  $f"
           done
-          docker logs p2 2>&1 | grep -q '持久化自检' \
-            || { echo "expected persistence self-check in logs"; docker logs p2; exit 1; }
+          # 不要用 docker logs | grep -q：set -o pipefail 下 grep 匹配到
+          # 就提前退出，docker logs 还在写会吃 SIGPIPE，整条管道被判失败
+          # （运行 #15 就是这么红的，日志里明明有自检行）。先落文件再 grep。
+          docker logs p2 > /tmp/p2.log 2>&1
+          grep -q '持久化自检' /tmp/p2.log \
+            || { echo "expected persistence self-check in logs"; cat /tmp/p2.log; exit 1; }
           docker rm -f p2 >/dev/null
 
           echo "== 3a. volumes 顺序写反，结果应该完全一样（顺序无关）=="
@@ -207,8 +211,9 @@ jobs:
           code=$(docker wait p4)
           echo "  退出码：$code"
           [ "$code" = "78" ] || { echo "expected exit 78 without volumes, got $code"; docker logs p4; exit 1; }
-          docker logs p4 2>&1 | grep -q '都不是挂载点' \
-            || { echo "expected unpersisted warning in logs"; docker logs p4; exit 1; }
+          docker logs p4 > /tmp/p4.log 2>&1
+          grep -q '都不是挂载点' /tmp/p4.log \
+            || { echo "expected unpersisted warning in logs"; cat /tmp/p4.log; exit 1; }
           docker rm -f p4 >/dev/null
 
           echo "persistence test passed"
