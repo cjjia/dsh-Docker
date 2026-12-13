@@ -1,8 +1,7 @@
 #!/bin/bash
 # dsh entrypoint：在一个容器里跑 dsh web + Caddy token 桥接。
 #
-#   dsh（loopback :3080，需要 launch token；:3081 是 dsh 0.3 起的远程
-#        连接端口，留给 dsh 自己，本镜像不对外暴露）
+#   dsh（loopback :3080，dsh 的默认端口，需要 launch token）
 #     <- Caddy（:8030，自动跳转，把无 token 的访问带到 token 链接）
 #       <- 宿主机 Caddy / nginx（绑定域名 + 终止 TLS）
 #
@@ -24,15 +23,6 @@ DSH_ALLOW_UNPERSISTED="${DSH_ALLOW_UNPERSISTED:-0}"
 
 log()  { echo "dsh: $*"; }
 warn() { echo "dsh: [警告] $*"; }
-
-# dsh 0.3 起自己占用 3081 做远程连接端口。旧版 compose 把 DSH_PORT 写死
-# 成 3081、BRIDGE_PORT 写死成 3080，只换镜像不换 compose 就会撞上。
-# 不拦启动（钉旧版 dsh 的人可能就需要旧布局），但把话说清楚。
-if [ "$DSH_PORT" = "3081" ] || [ "$BRIDGE_PORT" = "3081" ]; then
-  warn "端口布局疑似旧版：DSH_PORT=$DSH_PORT BRIDGE_PORT=$BRIDGE_PORT"
-  warn "dsh 0.3 起 3081 是它自己的远程连接端口，建议改成"
-  warn "DSH_PORT=3080、BRIDGE_PORT=8030，并同步宿主机反代目标端口。"
-fi
 
 # 判断路径是否为挂载点。直接读 /proc/self/mountinfo，不依赖 util-linux，
 # 因为在精简镜像里 mountpoint 命令不保证存在。挂载点是第 5 字段。
