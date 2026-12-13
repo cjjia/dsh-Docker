@@ -243,18 +243,25 @@ dsh: 数据概览：会话文件 42 个，附件 7 个，凭证 有
 ghcr.io/cjjia/dsh-docker:latest
 ```
 
-除了 `latest`，每次发布还有 `vX.Y.Z` 版本标签、`sha-<commit>` 和日期标签。
-生产环境建议钉版本、不用 `latest`，这样升级是有意识的操作，而且随时能退回上一版：
+**镜像版本与 dsh 版本同步**：镜像里装的是哪个版本的 dsh，镜像标签就是
+哪个版本（例如 dsh 0.3.0-rc.1 对应 `ghcr.io/cjjia/dsh-docker:0.3.0-rc.1`，
+不带 `v` 前缀）。构建时先从 npm 解析 `next` 通道的当前版本，再按这个
+确切版本安装和打标签，所以标签和镜像内容不会对不上。每周自动重建时
+如果 dsh 发了新版，`latest` 和新的版本标签会一起更新。
+
+除了 `latest` 和 dsh 版本标签，每次发布还有 `sha-<commit>` 和日期标签。
+生产环境建议钉 dsh 版本、不用 `latest`，这样升级是有意识的操作，
+而且随时能退回上一版：
 
 ```yaml
-    image: ghcr.io/cjjia/dsh-docker:v1.1.0
+    image: ghcr.io/cjjia/dsh-docker:0.3.0-rc.1
 ```
 
 镜像里带了构建信息，升级出问题时先对一下号：
 
 ```bash
 docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' \
-  ghcr.io/cjjia/dsh-docker:v1.1.0
+  ghcr.io/cjjia/dsh-docker:0.3.0-rc.1
 docker exec dsh cat /etc/dsh-build-info
 ```
 

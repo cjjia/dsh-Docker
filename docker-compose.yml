@@ -1,7 +1,7 @@
 services:
   dsh:
     # 生产建议钉版本，别跟 latest 漂移（回滚就是改回上一行的版本号）：
-    #   image: ghcr.io/cjjia/dsh-docker:v1.1.0
+    #   image: ghcr.io/cjjia/dsh-docker:0.3.0-rc.1（镜像版本 = dsh 版本）
     image: ghcr.io/cjjia/dsh-docker:latest
     # 想从源码本地构建而不是拉取预构建镜像时，把上面 image 换成：
     # build:
