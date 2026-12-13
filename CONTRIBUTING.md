@@ -45,7 +45,7 @@ curl -s -o /dev/null -D- -H "Host: dsh.example.com" \
 ## 发布
 
 推送到 `main` 会触发 CI 构建并发布到 `ghcr.io/cjjia/dsh-docker`。
-每周一 02:00 UTC 有一次定时全量重建。
+每天 02:00 UTC 检查一次上游 dsh 版本，有新版才定时全量重建，没有就跳过。
 
 ## 许可
 

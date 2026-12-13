@@ -7,7 +7,8 @@
 - **镜像版本与 dsh 版本同步**：构建时从 npm 解析 `@deepseek-ai/dsh`
   的 `next` 通道当前版本，按确切版本安装，并以该版本号作为镜像标签
   （如 `ghcr.io/cjjia/dsh-docker:0.3.0-rc.1`，不带 `v` 前缀）和
-  OCI version label。每周自动重建时 dsh 有新版就自动跟上。
+  OCI version label。每天自动检查上游版本，dsh 有新版才构建发布，
+  没有新版就跳过。
   原来按 git tag 生成的 `vX.Y.Z` 镜像标签不再生成。
 
 ### 破坏性变更
