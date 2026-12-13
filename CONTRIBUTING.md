@@ -14,7 +14,7 @@ docker build -t dsh-docker:dev .
 
 ```bash
 bash -n entrypoint.sh                      # 语法检查
-docker run -d --name dsh-dev -p 13080:3080 dsh-docker:dev
+docker run -d --name dsh-dev -p 13080:8030 dsh-docker:dev
 docker logs -f dsh-dev                     # 应该看到 302 就绪
 ```
 

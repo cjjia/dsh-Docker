@@ -11,11 +11,12 @@
   │  https://dsh.example.com
   ▼
 宿主机 Caddy / nginx          ← 绑定域名、申请证书、终止 TLS（你来配）
-  │  http://127.0.0.1:3080
+  │  http://127.0.0.1:8030
   ▼
 dsh-Docker 容器
-  ├── Caddy   :3080           ← 自动 token 跳转（无感登录）
-  └── dsh     :3081 (loopback)
+  ├── Caddy   :8030           ← 自动 token 跳转（无感登录）
+  ├── dsh     :3080 (loopback)
+  └── dsh     :3081 (远程连接端口，dsh 0.3 起自带，本方案不对外暴露)
 ```
 
 ## 为什么需要它
@@ -27,7 +28,7 @@ dsh-Docker 容器
 这个镜像把这一步自动化了：
 
 1. 启动 `dsh`，从它的启动日志里读出当次的 launch token
-2. 生成一段 Caddy 配置，监听 `3080`
+2. 生成一段 Caddy 配置，监听 `8030`
 3. 访问者打开 `https://你的域名/` 时，容器发现请求没有 token，就 `302` 跳到
    `https://你的域名/?token=<当次token>`
 4. `dsh` 校验通过，下发 30 天有效的登录 cookie，再 `303` 回到干净的 `/`
@@ -45,7 +46,7 @@ curl -fsSLO https://raw.githubusercontent.com/cjjia/dsh-Docker/main/docker-compo
 docker compose up -d
 ```
 
-容器起来后，本机 `http://127.0.0.1:3080/` 就应该会跳转并进入应用。
+容器起来后，本机 `http://127.0.0.1:8030/` 就应该会跳转并进入应用。
 
 ### 2. 或者自己构建
 
@@ -53,7 +54,7 @@ docker compose up -d
 git clone https://github.com/cjjia/dsh-Docker.git
 cd dsh-Docker
 docker build -t dsh-docker .
-docker run -d --name dsh -p 3080:3080 \
+docker run -d --name dsh -p 8030:8030 \
   -v "$PWD/home:/root" \
   -v "$PWD/data:/root/.dsh" \
   -v "$PWD/workspace:/workspace" \
@@ -72,13 +73,13 @@ docker run -d --name dsh -p 3080:3080 \
 
 ## 在宿主机上绑定域名
 
-容器不碰 TLS，你只需要把域名反代到容器的 `3080` 端口。
+容器不碰 TLS，你只需要把域名反代到容器的 `8030` 端口。
 
 ### Caddy（推荐，自动申请证书）
 
 ```caddyfile
 dsh.example.com {
-    reverse_proxy 127.0.0.1:3080
+    reverse_proxy 127.0.0.1:8030
 }
 ```
 
@@ -98,7 +99,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/dsh.example.com/privkey.pem;
 
     location / {
-        proxy_pass http://127.0.0.1:3080;
+        proxy_pass http://127.0.0.1:8030;
         proxy_http_version 1.1;
 
         # 用 $http_host 而不是 $host —— $host 会丢掉非标准端口。
@@ -116,7 +117,7 @@ server {
 
 ### 用别的端口
 
-容器默认用 `3080`。想换端口，直接改 `docker-compose.yml` 里的 `BRIDGE_PORT`
+容器默认用 `8030`。想换端口，直接改 `docker-compose.yml` 里的 `BRIDGE_PORT`
 （以及 `ports` 那一行），然后重建容器：
 
 ```yaml
@@ -137,9 +138,9 @@ docker compose up -d
 
 | 变量 | 当前值 | 说明 |
 |---|---|---|
-| `BRIDGE_PORT` | `3080` | 对外暴露的端口，宿主机反代到这里 |
+| `BRIDGE_PORT` | `8030` | 对外暴露的端口，宿主机反代到这里 |
 | `BRIDGE_BIND` | `0.0.0.0` | 容器内监听地址 |
-| `DSH_PORT` | `3081` | dsh 自身端口，只在容器内 loopback 监听 |
+| `DSH_PORT` | `3080` | dsh 自身端口，只在容器内 loopback 监听（`3081` 是 dsh 0.3 起的远程连接端口，不要占用） |
 | `TZ` | `Asia/Shanghai` | 容器时区 |
 | `DSH_HOME` | `/root/.dsh` | dsh 的配置与会话目录 |
 | `DSH_ALLOW_UNPERSISTED` | `0` | 持久化自检不通过时是否仍然启动（仅临时试跑用） |
@@ -195,6 +196,13 @@ rm -rf home/.dsh   # 真实 dsh home 由 ./data 单独挂载
 docker compose pull
 docker compose up -d
 ```
+
+> **从旧版端口布局升级注意：** dsh 0.3 起自己占用 `3081` 做远程连接端口，
+> 本镜像的桥接端口已从 `3080` 改为 `8030`、dsh 自身回到 `3080`。
+> 旧 `docker-compose.yml` 里写死的 `BRIDGE_PORT: 3080` / `DSH_PORT: 3081`
+> 和 `3080:3080` 映射要同步改成新值，宿主机反代目标也要改到 `8030`；
+> 只换镜像不改 compose 会继续用旧布局、并可能和 dsh 的 `3081` 撞端口
+> （entrypoint 检测到旧布局时会在日志里警告）。
 
 `backup.sh` 会校验归档、只保留最近 5 份（`DSH_BACKUP_KEEP` 可调），并在结束时
 打印回滚命令。想定时备份就挂个 cron：
@@ -262,8 +270,10 @@ CI 里包含端到端冒烟测试：拉取镜像、启动容器、验证 `302 �
 
 ## 安全说明
 
-- **不要把 `3080` 直接暴露到公网。** 建议在 compose 里把端口映射改成
-  `127.0.0.1:3080:3080`，只让本机的反向代理访问。
+- **不要把 `8030` 直接暴露到公网。** 建议在 compose 里把端口映射改成
+  `127.0.0.1:8030:8030`，只让本机的反向代理访问。
+- **`3081` 不要映射到宿主机。** 那是 dsh 0.3 起自带的远程连接端口，
+  本方案的入口是 `8030` 桥接，用不上它；映射出去等于多开一个入口。
 - **launch token 会出现在两个地方**：容器内的 Caddyfile，以及 `docker logs`
   （entrypoint 需要从 dsh 日志里读它）。它不会长期有效 —— 每次容器重启都会重新生成，
   且浏览器拿到 cookie 后就不再发送。如果在意，可以关掉反向代理 access log 里的
@@ -286,8 +296,8 @@ CI 里包含端到端冒烟测试：拉取镜像、启动容器、验证 `302 �
 
 1. **跳转必须是绝对 URL。** 在 `handle_response` 里用相对路径（`/?token=...`），
    Caddy 会返回一个空的 `200` 而不是 `302`。
-2. **`0.0.0.0:3080` 不能直接当监听地址。** Caddy 会把它当成 Host 匹配器，
-   外部域名就匹配不上了。要用 `:3080` 加 `bind 0.0.0.0`。
+2. **`0.0.0.0:8030` 不能直接当监听地址。** Caddy 会把它当成 Host 匹配器，
+   外部域名就匹配不上了。要用 `:8030` 加 `bind 0.0.0.0`。
 3. **`{http.request.host}` 会丢掉非标准端口。** 用 `{http.request.hostport}`。
 4. **`dsh --host` 只接受具体 IP**，不接受 `0.0.0.0` 这类通配地址。
 

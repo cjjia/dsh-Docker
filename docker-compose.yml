@@ -15,16 +15,18 @@ services:
       # dsh home 目录（会话与凭证持久化到这里）。
       DSH_HOME: /root/.dsh
       # 桥接端口：宿主机上的域名反代到这个端口。
-      BRIDGE_PORT: 3080
+      BRIDGE_PORT: 8030
       # 桥接监听地址。0.0.0.0 = 容器外可访问。
       BRIDGE_BIND: 0.0.0.0
       # dsh 自身监听端口（容器内部，只绑 loopback，不对外）。
-      DSH_PORT: 3081
+      # 3081 是 dsh 0.3 起的远程连接端口，留给 dsh 自己，不要占用、
+      # 也不要映射到宿主机；本方案的访问入口只有上面的 8030 桥接。
+      DSH_PORT: 3080
     ports:
       # 只暴露桥接端口；dsh 自身端口不对外。
       # 宿主机反代只走本机回环时，推荐改成：
-      #   - "127.0.0.1:3080:3080"
-      - "3080:3080"
+      #   - "127.0.0.1:8030:8030"
+      - "8030:8030"
     volumes:
       # 整体挂载 /root：你在容器内 /root 下创建的任何目录（工作目录、SSH 密钥
       # 等等）都会持久化到宿主 ./home，重建容器不丢。
@@ -42,7 +44,7 @@ services:
       test:
         - CMD-SHELL
         - |
-          code=$$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:3080/ || true)
+          code=$$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://127.0.0.1:8030/ || true)
           case "$$code" in 302|200) exit 0 ;; *) exit 1 ;; esac
       interval: 30s
       timeout: 10s

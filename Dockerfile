@@ -1,11 +1,12 @@
 # dsh-Docker：DeepSeek Harness 单容器镜像
 #
-#   dsh（容器内 loopback :3081，需要 launch token）
-#     <- Caddy（容器内 :3080，自动 token 跳转）
+#   dsh（容器内 loopback :3080，需要 launch token；:3081 是 dsh 0.3 起的
+#        远程连接端口，留给 dsh 自己，本镜像不对外暴露）
+#     <- Caddy（容器内 :8030，自动 token 跳转）
 #       <- 宿主机 Caddy / nginx（绑定域名 + 终止 TLS）
 #
 # 容器只做两件事：把 dsh 跑起来，让访问者完全感知不到 launch token。
-# 域名和证书都在容器外处理 —— 在宿主机上把域名反代到本容器的 3080 端口即可，
+# 域名和证书都在容器外处理 —— 在宿主机上把域名反代到本容器的 8030 端口即可，
 # 容器内不需要配置任何域名。
 #
 # 转发给 dsh 的请求会把 Host 改写为 127.0.0.1，因此外部域名是什么都不影响
@@ -62,6 +63,8 @@ RUN DSH_REAL_VERSION="$(dsh --version 2>/dev/null | head -1)" \
     && cat /etc/dsh-build-info
 
 # 桥接端口：宿主机把域名反代到这里。
-EXPOSE 3080
+# dsh 的远程连接端口 3081 故意不 EXPOSE：本方案走 8030 桥接，
+# 不需要、也不应该把 3081 映射到宿主机。
+EXPOSE 8030
 
 ENTRYPOINT ["/usr/local/bin/dsh-entrypoint.sh"]
