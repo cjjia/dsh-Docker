@@ -15,6 +15,8 @@ FROM node:24-trixie
 # ---- 构建参数 --------------------------------------------------------------
 # 用来把"这一版镜像到底是什么"写进镜像里，升级出问题时能一眼对上号：
 #   docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
+# CI 会把这里传成解析出的确切 dsh 版本（如 0.3.0-rc.1）再安装，
+# 保证镜像标签与实际装入的 dsh 版本一致；本地构建默认跟 next 通道。
 ARG DSH_DIST_TAG=next
 ARG BUILD_VERSION=dev
 ARG BUILD_DATE=unknown
