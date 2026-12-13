@@ -76,7 +76,7 @@ jobs:
           # 冒烟测试是一次性容器、不挂卷；entrypoint 的持久化自检默认会
           # 以 78 拒绝启动无卷容器，这里用它预留的临时放行开关。
           # （持久化行为本身由 persistence-test 单独验证。）
-          docker run -d --name dsh-test -p 13080:3080 \
+          docker run -d --name dsh-test -p 13080:8030 \
             -e DSH_ALLOW_UNPERSISTED=1 \
             ghcr.io/cjjia/dsh-docker:latest
           # 等容器就绪（最多 90 秒）
@@ -105,8 +105,8 @@ jobs:
             || { echo "expected absolute redirect with token, got: $LOC"; exit 1; }
 
           # 2) dsh 自身无 token 仍返回 401（容器内部）
-          CODE=$(docker exec dsh-test curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3081/)
-          [ "$CODE" = "401" ] || { echo "expected 401 from dsh on :3081, got $CODE"; exit 1; }
+          CODE=$(docker exec dsh-test curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3080/)
+          [ "$CODE" = "401" ] || { echo "expected 401 from dsh on :3080, got $CODE"; exit 1; }
 
           # 3) 完整闭环：带 token 请求应 303 并下发 cookie
           TOKEN=$(echo "$LOC" | sed -E 's/.*token=([A-Za-z0-9_-]+).*/\1/')
