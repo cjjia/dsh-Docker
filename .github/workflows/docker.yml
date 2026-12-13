@@ -10,8 +10,9 @@ on:
       - docker-compose.yml
       - .github/workflows/docker.yml
   schedule:
-    # 每周一 02:00 UTC：从零重建，让 dsh、Caddy 和基础镜像都刷新到最新。
-    - cron: "0 2 * * 1"
+    # 每天 02:00 UTC（北京时间 10:00）检查一次上游 dsh 版本：
+    # 有新版本才从零重建并发布，没有更新就跳过（见 build 里的 gate 步骤）。
+    - cron: "0 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,6 +22,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
     steps:
       - uses: actions/checkout@v7
 
@@ -37,15 +40,41 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dsh version: $version"
 
-      - uses: docker/setup-buildx-action@v4
-
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # 定时运行的闸门：GHCR 上已经有这个 dsh 版本的镜像标签，
+      # 说明上游没有新版本，跳过构建（下游测试也一并跳过）。
+      # push / 手动触发永远构建——那是代码变了，和 dsh 版本无关。
+      # manifest 查询失败时按「需要构建」处理，宁可多构建一次，
+      # 也不要因为查询抖动漏掉新版本。
+      - name: Check whether this dsh version is already published
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DSH_VERSION: ${{ steps.dsh.outputs.version }}
+        run: |
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if docker manifest inspect "ghcr.io/cjjia/dsh-docker:$DSH_VERSION" >/dev/null 2>&1; then
+            echo "dsh $DSH_VERSION 的镜像已发布，上游无新版本，跳过构建。"
+            echo "dsh $DSH_VERSION 已发布，跳过本次定时构建。" >> "$GITHUB_STEP_SUMMARY"
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "dsh $DSH_VERSION 尚未发布，开始构建。"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+        if: steps.gate.outputs.should_build == 'true'
+
       - uses: docker/metadata-action@v6
+        if: steps.gate.outputs.should_build == 'true'
         id: meta
         with:
           images: ghcr.io/cjjia/dsh-docker
@@ -56,6 +85,7 @@ jobs:
             type=schedule,pattern={{date 'YYYYMMDD'}}
 
       - uses: docker/build-push-action@v7
+        if: steps.gate.outputs.should_build == 'true'
         with:
           context: .
           push: true
@@ -75,6 +105,7 @@ jobs:
 
   smoke-test:
     needs: build
+    if: needs.build.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: docker/login-action@v4
@@ -143,6 +174,7 @@ jobs:
     # 工作目录丢失；挂载顺序写反导致 home 被遮蔽、界面空白），光靠人工验证
     # 不可靠，所以放进 CI：写数据 -> 删容器 -> 重建 -> 断言一个都不能少。
     needs: build
+    if: needs.build.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: docker/login-action@v4
