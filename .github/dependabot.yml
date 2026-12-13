@@ -1,0 +1,19 @@
+# Dependabot：每周检查一次 GitHub Actions 版本，有新版就开 PR。
+# Dependabot 有修改 workflow 文件的权限，所以 action 升级不用再手动改。
+# 所有 action 合并成一个 PR，避免一周收到好几个零散的更新 PR；
+# 合并前看一眼 PR 里附带的 release notes，确认没有影响本仓库的破坏性变更。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
