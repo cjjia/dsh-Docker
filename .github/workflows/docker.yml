@@ -10,9 +10,9 @@ on:
       - docker-compose.yml
       - .github/workflows/docker.yml
   schedule:
-    # 每天 02:00 UTC（北京时间 10:00）检查一次上游 dsh 版本：
+    # 每天 01:37 UTC（北京时间 09:37）检查一次上游 dsh 版本：
     # 有新版本才从零重建并发布，没有更新就跳过（见 build 里的 gate 步骤）。
-    - cron: "0 2 * * *"
+    - cron: "37 1 * * *"
   workflow_dispatch:
 
 permissions:
